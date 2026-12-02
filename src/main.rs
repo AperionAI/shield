@@ -837,8 +837,10 @@ struct Cli {
     #[arg(long, value_name = "PATH")]
     gateway_ca: Option<PathBuf>,
 
-    /// Smartflow control-plane base URL, e.g.
-    /// `https://smartflow.example.com`. Required for `--enroll`.
+    /// Smartflow URL for enrollment, e.g. `https://smartflow.example.com:444`.
+    /// Required for `--enroll`. Port 444 is the enroll listener. When the
+    /// server issues a device certificate, Shield stores the same host on
+    /// port 443 for later calls.
     #[arg(long, value_name = "URL", requires = "enroll")]
     smartflow_url: Option<String>,
 
@@ -852,9 +854,9 @@ struct Cli {
     #[arg(long, value_name = "NAME", requires = "enroll")]
     device_name: Option<String>,
 
-    /// Owner email for audit + fleet display (informational; the
-    /// policy group is still resolved server-side from the enrollment
-    /// token).
+    /// Owner email shown in the portal and audit log. Informational: the
+    /// policy group still comes from the enrollment token. Omit it and
+    /// the portal shows token-enrolled@unknown.
     #[arg(long, value_name = "EMAIL", requires = "enroll")]
     enroll_email: Option<String>,
 

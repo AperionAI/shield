@@ -68,8 +68,10 @@ pub async fn run_enroll(
     )
     .context("store device identity")?;
 
+    let enroll_url = smartflow_url.trim().trim_end_matches('/').to_string();
+    let control_plane = control_plane_url(&enroll_url, resp.client_cert_pem.is_some());
     let state = OrgState {
-        smartflow_url: smartflow_url.trim_end_matches('/').to_string(),
+        smartflow_url: control_plane,
         vkey: String::new(),
         device_id: resp.device_id.clone(),
         policy_group: resp.policy_group.clone(),
@@ -85,6 +87,16 @@ pub async fn run_enroll(
     eprintln!("[shield] enrolled successfully");
     eprintln!("[shield]   device_id    = {}", resp.device_id);
     eprintln!("[shield]   policy_group = {}", resp.policy_group);
+    eprintln!("[shield]   control plane = {}", state.smartflow_url);
+    if state.smartflow_url != enroll_url {
+        eprintln!("[shield]   enroll used {enroll_url}; later calls use port 443");
+    }
+    match user_email {
+        Some(email) => eprintln!("[shield]   owner email  = {email}"),
+        None => eprintln!(
+            "[shield]   owner email  = not set (portal shows token-enrolled@unknown; re-enroll with --enroll-email)"
+        ),
+    }
     eprintln!(
         "[shield]   vkey         = {}*** (stored in {})",
         &resp.vkey[..resp.vkey.len().min(12)],
@@ -113,7 +125,7 @@ pub async fn run_enroll(
     eprintln!("[shield]");
     eprintln!(
         "[shield] next run of `aperion-shield -- <mcp-server>` will pull policy from {}",
-        smartflow_url
+        state.smartflow_url
     );
     Ok(())
 }
@@ -217,6 +229,39 @@ pub async fn run_disenroll(revoke: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Enrollment may target the operator listener (`:444`), which does not
+/// ask for a device certificate. Once the server issues one, policy,
+/// status, and the model gateway belong on 443, where that cert is
+/// checked. A box with no device CA keeps the enroll URL.
+pub fn control_plane_url(enroll_url: &str, issued_client_cert: bool) -> String {
+    let trimmed = enroll_url.trim().trim_end_matches('/').to_string();
+    if !issued_client_cert {
+        return trimmed;
+    }
+    let Ok(url) = url::Url::parse(&trimmed) else {
+        return trimmed;
+    };
+    if url.scheme() != "https" || url.port() != Some(444) {
+        return trimmed;
+    }
+    let Some(host) = url.host_str() else {
+        return trimmed;
+    };
+    // url 2.5 already brackets IPv6 in host_str(). Older builds did not.
+    let host = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    };
+    let path = url.path();
+    let path = if path == "/" { "" } else { path };
+    let query = url
+        .query()
+        .map(|q| format!("?{q}"))
+        .unwrap_or_default();
+    format!("https://{host}{path}{query}")
+}
+
 fn current_platform() -> String {
     match std::env::consts::OS {
         "macos" => "macos".to_string(),
@@ -240,4 +285,49 @@ fn default_device_name() -> String {
         })
         .unwrap_or_else(|| "shield-host".to_string());
     format!("{}-shield", host)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::control_plane_url;
+
+    #[test]
+    fn enroll_on_444_moves_later_calls_to_443_when_a_cert_was_issued() {
+        assert_eq!(
+            control_plane_url("https://gw.example:444", true),
+            "https://gw.example"
+        );
+        assert_eq!(
+            control_plane_url("https://gw.example:444/", true),
+            "https://gw.example"
+        );
+        assert_eq!(
+            control_plane_url("https://[2001:db8::1]:444", true),
+            "https://[2001:db8::1]"
+        );
+    }
+
+    #[test]
+    fn no_cert_keeps_the_enroll_port() {
+        assert_eq!(
+            control_plane_url("https://gw.example:444", false),
+            "https://gw.example:444"
+        );
+    }
+
+    #[test]
+    fn other_ports_stay_put() {
+        assert_eq!(
+            control_plane_url("https://gw.example", true),
+            "https://gw.example"
+        );
+        assert_eq!(
+            control_plane_url("https://gw.example:443", true),
+            "https://gw.example:443"
+        );
+        assert_eq!(
+            control_plane_url("http://gw.example:444", true),
+            "http://gw.example:444"
+        );
+    }
 }
