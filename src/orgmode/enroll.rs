@@ -81,6 +81,7 @@ pub async fn run_enroll(
         device_name: name,
         device_fingerprint: fingerprint,
         bundle_pubkey: resp.bundle_pubkey.clone().filter(|k| !k.is_empty()),
+        operator_url: operator_url(&resp.proxy_url, &enroll_url),
     };
     state.save().context("save orgmode.json")?;
 
@@ -230,9 +231,9 @@ pub async fn run_disenroll(revoke: bool) -> anyhow::Result<()> {
 }
 
 /// Enrollment may target the operator listener (`:444`), which does not
-/// ask for a device certificate. Once the server issues one, policy,
-/// status, and the model gateway belong on 443, where that cert is
-/// checked. A box with no device CA keeps the enroll URL.
+/// ask for a device certificate. Once the server issues one, Shield and
+/// Claude Code move to 443, where that cert is checked. Claude Desktop
+/// stays on the operator URL. A box with no device CA keeps the enroll URL.
 pub fn control_plane_url(enroll_url: &str, issued_client_cert: bool) -> String {
     let trimmed = enroll_url.trim().trim_end_matches('/').to_string();
     if !issued_client_cert {
@@ -262,6 +263,26 @@ pub fn control_plane_url(enroll_url: &str, issued_client_cert: bool) -> String {
     format!("https://{host}{path}{query}")
 }
 
+/// Claude Desktop cannot present the device certificate, so its gateway
+/// stays on the operator URL. `proxy_url` is that listener when the server
+/// sends one. Otherwise keep an enroll URL that was already on port 444.
+pub fn operator_url(proxy_url: &str, enroll_url: &str) -> Option<String> {
+    let proxy = proxy_url.trim().trim_end_matches('/').to_string();
+    if !proxy.is_empty() {
+        return Some(proxy);
+    }
+    let enroll = enroll_url.trim().trim_end_matches('/');
+    if enroll_port_444(enroll) {
+        Some(enroll.to_string())
+    } else {
+        None
+    }
+}
+
+fn enroll_port_444(url: &str) -> bool {
+    url::Url::parse(url).ok().and_then(|u| u.port()) == Some(444)
+}
+
 fn current_platform() -> String {
     match std::env::consts::OS {
         "macos" => "macos".to_string(),
@@ -289,7 +310,7 @@ fn default_device_name() -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::control_plane_url;
+    use super::{control_plane_url, operator_url};
 
     #[test]
     fn enroll_on_444_moves_later_calls_to_443_when_a_cert_was_issued() {
@@ -329,5 +350,18 @@ mod tests {
             control_plane_url("http://gw.example:444", true),
             "http://gw.example:444"
         );
+    }
+
+    #[test]
+    fn desktop_keeps_the_operator_url() {
+        assert_eq!(
+            operator_url("https://gw.example:444", "https://gw.example:444"),
+            Some("https://gw.example:444".into())
+        );
+        assert_eq!(
+            operator_url("", "https://gw.example:444"),
+            Some("https://gw.example:444".into())
+        );
+        assert_eq!(operator_url("", "https://gw.example"), None);
     }
 }

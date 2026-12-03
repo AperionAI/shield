@@ -208,6 +208,7 @@ mod tests {
             device_name: "n".into(),
             device_fingerprint: "f".into(),
             bundle_pubkey: None,
+            operator_url: None,
         }
     }
 

@@ -103,6 +103,7 @@ mod tests {
             device_name: "n".into(),
             device_fingerprint: "f".into(),
             bundle_pubkey: pk,
+            operator_url: None,
         }
     }
 

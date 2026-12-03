@@ -56,6 +56,11 @@ pub struct OrgState {
     /// Every pulled shieldset must carry a signature from it.
     #[serde(default)]
     pub bundle_pubkey: Option<String>,
+
+    /// Listener that does not ask for a device certificate. Claude Desktop
+    /// uses this. Shield and Claude Code stay on `smartflow_url`.
+    #[serde(default)]
+    pub operator_url: Option<String>,
 }
 
 /// `~/.aperion-shield` (or `APERION_SHIELD_HOME`), created if missing.
