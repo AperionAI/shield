@@ -278,6 +278,23 @@ pub struct OrgPolicyCfg {
     pub regulated: bool,
     #[serde(default = "default_max_policy_age_hours")]
     pub max_policy_age_hours: u64,
+    /// `report` logs an over-cap prompt. `block` refuses it. Default report.
+    #[serde(default = "default_spend_enforce")]
+    pub spend_enforce: String,
+    /// When the budget call fails: `last_known`, `allow`, or `deny`.
+    #[serde(default = "default_spend_offline")]
+    pub spend_offline: String,
+    /// Cursor `beforeSubmitPrompt` failClosed. Default false.
+    #[serde(default)]
+    pub cursor_prompt_fail_closed: bool,
+}
+
+fn default_spend_enforce() -> String {
+    "report".into()
+}
+
+fn default_spend_offline() -> String {
+    "last_known".into()
 }
 
 fn default_max_policy_age_hours() -> u64 {
@@ -289,6 +306,9 @@ impl Default for OrgPolicyCfg {
         Self {
             regulated: false,
             max_policy_age_hours: default_max_policy_age_hours(),
+            spend_enforce: default_spend_enforce(),
+            spend_offline: default_spend_offline(),
+            cursor_prompt_fail_closed: false,
         }
     }
 }

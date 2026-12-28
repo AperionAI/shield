@@ -2,6 +2,10 @@ name: release
 
 # Build and publish aperion-shield binaries + Docker image + Homebrew tap
 # bump on every git tag matching `shield-v*` (e.g. shield-v0.1.0).
+#
+# A tag with `-rc` in it (shield-v0.1.0-rc.1) is a test build: the release is
+# marked prerelease, `latest` does not move, and the Homebrew tap is left alone.
+# Install one with SHIELD_VERSION=shield-v0.1.0-rc.1.
 
 on:
   push:
@@ -15,6 +19,7 @@ on:
 
 env:
   RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+  IS_TEST: ${{ contains(inputs.tag || github.ref_name, '-rc') }}
 
 jobs:
   # ────────────────────────────────────────────────────────────────────
@@ -135,7 +140,7 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push:      true
           tags: |
-            ghcr.io/aperionai/shield:latest
+            ${{ env.IS_TEST != 'true' && 'ghcr.io/aperionai/shield:latest' || '' }}
             ghcr.io/aperionai/shield:${{ env.RELEASE_TAG }}
 
   # ────────────────────────────────────────────────────────────────────
@@ -159,6 +164,8 @@ jobs:
           tag_name: ${{ env.RELEASE_TAG }}
           name:     ${{ env.RELEASE_TAG }}
           generate_release_notes: true
+          prerelease: ${{ env.IS_TEST == 'true' }}
+          make_latest: ${{ env.IS_TEST != 'true' }}
           fail_on_unmatched_files: true
           files: |
             dist/*.tar.gz
@@ -178,6 +185,7 @@ jobs:
   homebrew:
     name: homebrew tap bump
     needs: release
+    if: ${{ !contains(inputs.tag || github.ref_name, '-rc') }}
     runs-on: ubuntu-latest
     # Requires a fine-grained PAT (`HOMEBREW_TAP_TOKEN`) with write to
     # the AperionAI/homebrew-tap repository. Job runs every release; the

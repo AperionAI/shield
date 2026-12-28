@@ -129,6 +129,36 @@ impl OrgApi {
         )
     }
 
+    /// The enrolled person's spend state. Returns the `budget` object.
+    pub async fn get_budget(&self, device_id: &str) -> Result<serde_json::Value, OrgApiError> {
+        let resp = self
+            .http
+            .get(self.url(&format!("/api/enterprise/devices/{}/budget", device_id)))
+            .bearer_auth(&self.vkey)
+            .send()
+            .await?;
+        let body: serde_json::Value = self.unwrap_response(resp).await?;
+        body.get("budget")
+            .cloned()
+            .ok_or_else(|| OrgApiError::Decode("budget missing from response".into()))
+    }
+
+    /// Report token usage read from a local agent session.
+    pub async fn post_usage(
+        &self,
+        device_id: &str,
+        report: &serde_json::Value,
+    ) -> Result<serde_json::Value, OrgApiError> {
+        let resp = self
+            .http
+            .post(self.url(&format!("/api/enterprise/devices/{}/usage", device_id)))
+            .bearer_auth(&self.vkey)
+            .json(report)
+            .send()
+            .await?;
+        self.unwrap_response(resp).await
+    }
+
     fn url(&self, path: &str) -> String {
         format!("{}{}", self.smartflow_url.trim_end_matches('/'), path)
     }
@@ -210,6 +240,7 @@ impl OrgApi {
             .http
             .post(self.url(&format!("/api/enterprise/devices/{}/heartbeat", device_id)))
             .bearer_auth(&self.vkey)
+            .header("x-shield-version", env!("CARGO_PKG_VERSION"))
             .send()
             .await?;
         let status = resp.status();

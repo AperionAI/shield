@@ -544,6 +544,11 @@ struct Cli {
     )]
     check_hook_post: bool,
 
+    /// Upload token usage from local agent sessions. Hooks start this in the
+    /// background on an enrolled machine.
+    #[arg(long, hide = true)]
+    report_usage: bool,
+
     /// JSON dialect for `--check-hook`. `auto` inspects the payload.
     /// Claude and Cursor shapes are incompatible -- do not share one
     /// wrapper script. Default: auto.
@@ -1239,6 +1244,9 @@ async fn main() -> anyhow::Result<()> {
     if cli.check_hook {
         let exit_code = run_check_hook(&cli)?;
         std::process::exit(exit_code);
+    }
+    if cli.report_usage {
+        return aperion_shield::orgmode::usage::report().await;
     }
     if cli.check_hook_post {
         let exit_code = run_check_hook_post(&cli)?;
@@ -2698,6 +2706,45 @@ fn run_check_hook(cli: &Cli) -> anyhow::Result<i32> {
         }
         return Ok(0);
     }
+    if enrolled {
+        let budget = aperion_shield::orgmode::budget::check(&engine.policy.org);
+        if !budget.allow {
+            let decision = aperion_shield::engine::Decision::Block {
+                rule_id: "shield.spend_cap".into(),
+                severity: aperion_shield::engine::Severity::High,
+                reason: budget.reason.clone(),
+                safer_alternative: None,
+                contributing_rules: vec!["shield.spend_cap".into()],
+            };
+            let stdout = aperion_shield::hooks::agent::spend_block_stdout(
+                event.hook_event_name.as_deref(),
+                dialect,
+                &budget.reason,
+            );
+            spool_hook_decision(
+                &decision,
+                Some("shield.spend_cap"),
+                event.tool_name.as_deref().unwrap_or("prompt"),
+                &raw,
+                serde_json::json!({"kind": "spend_cap", "reason": budget.reason}),
+            );
+            ship_hook_spool();
+            // A blocked laptop still has to hear about a policy change.
+            aperion_shield::orgmode::usage::spawn_report();
+            // On exit 2 Claude Code shows stderr, not the JSON.
+            eprintln!("{}", budget.reason);
+            print!("{stdout}");
+            return Ok(2);
+        }
+        if dialect == HookDialect::Cursor
+            && event.hook_event_name.as_deref() == Some("beforeSubmitPrompt")
+        {
+            if let Some(prompt) = event.task.as_deref() {
+                aperion_shield::orgmode::usage::queue_cursor_prompt(&raw, prompt);
+            }
+        }
+        aperion_shield::orgmode::usage::spawn_report();
+    }
     let taint = TaintLedger::open(cli.taint_ttl_secs, !cli.no_taint_tracking);
     let mut report = run(&engine, &event, dialect, Some(&taint))?;
     if let Some(reason) = ask_reason {
@@ -2916,6 +2963,9 @@ fn run_check_hook_post(cli: &Cli) -> anyhow::Result<i32> {
     let (engine, _, enrolled) = hook_engine(cli)?;
     if hooks_disabled_by_env(enrolled) {
         return Ok(0);
+    }
+    if enrolled {
+        aperion_shield::orgmode::usage::spawn_report();
     }
     let taint = TaintLedger::open(cli.taint_ttl_secs, !cli.no_taint_tracking);
     let session = SessionStore::open(cli.taint_ttl_secs);

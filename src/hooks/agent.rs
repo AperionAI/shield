@@ -909,6 +909,18 @@ fn is_prompt_event(name: &str) -> bool {
     name.eq_ignore_ascii_case("UserPromptSubmit") || name.eq_ignore_ascii_case("beforeSubmitPrompt")
 }
 
+/// Spend-cap refusal, in the shape the host hook expects.
+pub fn spend_block_stdout(event_name: Option<&str>, dialect: HookDialect, reason: &str) -> String {
+    let decision = Decision::Block {
+        rule_id: "shield.spend_cap".into(),
+        severity: crate::engine::Severity::High,
+        reason: reason.to_string(),
+        safer_alternative: None,
+        contributing_rules: vec!["shield.spend_cap".into()],
+    };
+    render_for_event(event_name, dialect, &decision, reason, Some("shield.spend_cap"))
+}
+
 /// Cursor's beforeSubmitPrompt answers with `continue`, not `permission`.
 fn render_prompt_stdout(decision: &Decision, reason: &str, rule_id: Option<&str>) -> String {
     let out = match decision {

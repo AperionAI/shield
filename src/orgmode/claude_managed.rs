@@ -128,6 +128,17 @@ pub fn cursor_default_path() -> PathBuf {
 /// Cursor system hooks running Shield. Permission events fail closed;
 /// post events can't deny, so a missing binary doesn't wedge the IDE.
 pub fn render_cursor(bin: &Path) -> Value {
+    render_cursor_with(bin, cursor_prompt_fail_closed())
+}
+
+fn cursor_prompt_fail_closed() -> bool {
+    let Some(raw) = super::policy_cache::load_raw() else { return false };
+    crate::Engine::from_yaml(&raw.yaml)
+        .map(|e| e.policy.org.cursor_prompt_fail_closed)
+        .unwrap_or(false)
+}
+
+pub fn render_cursor_with(bin: &Path, prompt_fail_closed: bool) -> Value {
     let pre = format!("{} --check-hook --hook-dialect cursor", quoted(bin));
     let post = format!("{} --check-hook-post --hook-dialect cursor", quoted(bin));
     let mut hooks = serde_json::Map::new();
@@ -141,8 +152,9 @@ pub fn render_cursor(bin: &Path) -> Value {
     ] {
         hooks.insert(ev.into(), json!([{"command": pre, "failClosed": true}]));
     }
-    // A prompt check that crashes must not lock the person out of chat.
-    hooks.insert("beforeSubmitPrompt".into(), json!([{"command": pre, "failClosed": false}]));
+    // Default: a prompt check that crashes must not lock the person out of chat.
+    // The signed org policy can turn fail-closed on.
+    hooks.insert("beforeSubmitPrompt".into(), json!([{"command": pre, "failClosed": prompt_fail_closed}]));
     for ev in ["afterShellExecution", "afterMCPExecution", "postToolUse"] {
         hooks.insert(ev.into(), json!([{"command": post, "failClosed": false}]));
     }
@@ -260,6 +272,8 @@ mod tests {
             assert!(v["hooks"][ev][0]["command"].as_str().unwrap().contains("--check-hook --hook-dialect cursor"));
         }
         assert_eq!(v["hooks"]["postToolUse"][0]["failClosed"], false);
+        let closed = render_cursor_with(Path::new("/usr/local/bin/aperion-shield"), true);
+        assert_eq!(closed["hooks"]["beforeSubmitPrompt"][0]["failClosed"], true);
     }
 
     #[test]

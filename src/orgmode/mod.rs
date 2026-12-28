@@ -43,6 +43,7 @@ pub fn killswitch_latched() -> bool {
 }
 
 pub mod audit_sink;
+pub mod budget;
 pub mod claude_desktop;
 pub mod claude_managed;
 pub mod client;
@@ -55,6 +56,7 @@ pub mod policy_pull;
 pub mod smartflow_provider;
 pub mod spool;
 pub mod state;
+pub mod usage;
 
 /// Write a file readable only by the owner (0600 on Unix), atomically.
 pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {
