@@ -2707,6 +2707,9 @@ fn run_check_hook(cli: &Cli) -> anyhow::Result<i32> {
         return Ok(0);
     }
     if enrolled {
+        if dialect != HookDialect::Cursor {
+            aperion_shield::orgmode::usage::note_session(event.conversation_id.as_deref());
+        }
         let budget = aperion_shield::orgmode::budget::check(&engine.policy.org);
         if !budget.allow {
             let decision = aperion_shield::engine::Decision::Block {
@@ -2965,6 +2968,9 @@ fn run_check_hook_post(cli: &Cli) -> anyhow::Result<i32> {
         return Ok(0);
     }
     if enrolled {
+        if dialect != aperion_shield::hooks::agent::HookDialect::Cursor {
+            aperion_shield::orgmode::usage::note_session(event.conversation_id.as_deref());
+        }
         aperion_shield::orgmode::usage::spawn_report();
     }
     let taint = TaintLedger::open(cli.taint_ttl_secs, !cli.no_taint_tracking);

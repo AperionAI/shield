@@ -10,9 +10,17 @@ Downloads the matching GitHub Release tarball, verifies SHA-256, and drops
 `aperion-shield` onto PATH. Pin a version or relocate:
 
 ```bash
-SHIELD_VERSION=shield-v1.27.5 SHIELD_INSTALL_DIR=~/.local/bin \
-  curl -fsSL https://shield-get.aperion.ai | sh
+curl -fsSL https://shield-get.aperion.ai | \
+  SHIELD_VERSION=shield-v1.27.5 SHIELD_INSTALL_DIR=~/.local/bin sh
 ```
+
+The variables go after the pipe. In front of `curl` they are ignored and you
+get the latest release.
+
+To update a laptop that already has Shield, run the same command (on Windows,
+replace the program with the one in the release `.zip`). Enrollment and hooks
+stay in place. On a Mac, `aperion-shield --install-guard` restarts the
+background process on the new version.
 
 Fallback if the hostname is down:
 

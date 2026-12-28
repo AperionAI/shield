@@ -176,6 +176,17 @@ pub fn write_config(dir: &Path, base_url: &str, bin: &Path) -> anyhow::Result<Pa
     Ok(entry_path)
 }
 
+/// The gateway Claude Desktop is set to use, or `None` when it isn't on one.
+pub fn applied_gateway(dir: &Path) -> Option<String> {
+    let meta = read_json(&dir.join("_meta.json")).ok()?;
+    let id = meta.get("appliedId")?.as_str().filter(|id| valid_id(id))?;
+    let cfg = read_json(&dir.join(format!("{id}.json"))).ok()?;
+    if cfg.get("inferenceProvider")?.as_str()? != "gateway" {
+        return None;
+    }
+    Some(cfg.get("inferenceGatewayBaseUrl")?.as_str()?.to_string())
+}
+
 fn read_json(path: &Path) -> anyhow::Result<Value> {
     let raw = std::fs::read_to_string(path)?;
     Ok(serde_json::from_str(&raw)?)
@@ -204,6 +215,8 @@ mod tests {
         let cfg: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(cfg["inferenceProvider"], "gateway");
         assert_eq!(cfg["inferenceGatewayBaseUrl"], "https://sf.example");
+        assert_eq!(applied_gateway(dir).as_deref(), Some("https://sf.example"));
+        assert_eq!(applied_gateway(&dir.join("missing")), None);
         assert_eq!(cfg["inferenceCredentialKind"], "helper-script");
         assert_eq!(cfg["inferenceCredentialHelperArgs"][0], "--api-key");
         assert_eq!(cfg["autoModeEnabled"], false);

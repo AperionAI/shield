@@ -9,6 +9,10 @@
 //! calls already go through the gateway are marked, and the server logs them
 //! without charging again.
 //!
+//! One upload covers every agent, and any agent's hook can start it. Only the
+//! agent's own hook sees that agent's environment, so each hook notes how its
+//! session is routed and the upload reads the note.
+//!
 //! The same run sends the heartbeat and refreshes the signed policy. A laptop
 //! that only has hooks runs no guard process, so nothing else would.
 
@@ -26,6 +30,8 @@ use super::state::{shield_dir, OrgState};
 const LEDGER: &str = "usage-sent.json";
 const QUEUE: &str = "usage-queue.jsonl";
 const LOCK: &str = "usage.lock";
+const SESSIONS: &str = "usage-sessions";
+const SESSION_REFRESH_SECS: u64 = 24 * 3600;
 const SETTLE: Duration = Duration::from_secs(8);
 const LOCK_STALE_SECS: u64 = 180;
 const UPLOAD_LIMIT: Duration = Duration::from_secs(90);
@@ -106,13 +112,119 @@ fn is_gateway(url: &str, state: &OrgState) -> bool {
         .any(|h| h == host)
 }
 
-fn routed(agent: &str, state: &OrgState) -> bool {
-    let env_is = |k: &str| std::env::var(k).is_ok_and(|v| is_gateway(&v, state));
-    match agent {
-        "claude" => env_is("ANTHROPIC_BASE_URL"),
-        "codex" => env_is("OPENAI_BASE_URL") || codex_config_routed(state),
-        _ => false,
+/// How one agent session reaches its model, seen from inside that session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct Route {
+    claude_routed: bool,
+    codex_routed: bool,
+    claude_subscription: bool,
+    codex_subscription: bool,
+}
+
+impl Route {
+    fn here(state: &OrgState) -> Self {
+        Self {
+            claude_routed: claude_routed(state),
+            codex_routed: codex_routed(state),
+            claude_subscription: own_subscription("claude"),
+            codex_subscription: own_subscription("codex"),
+        }
     }
+
+    /// `(routed_through_gateway, own_subscription)`.
+    fn of(self, agent: &str) -> (bool, bool) {
+        match agent {
+            "claude" => (self.claude_routed, self.claude_subscription),
+            "codex" => (self.codex_routed, self.codex_subscription),
+            _ => (false, false),
+        }
+    }
+}
+
+/// Codex names its session file `rollout-<time>-<session id>`.
+fn session_key(id: &str) -> Option<String> {
+    let id = match id.strip_prefix("rollout-") {
+        Some(rest) => rest.get(rest.len().checked_sub(36)?..)?,
+        None => id,
+    };
+    let ok = !id.is_empty()
+        && id.len() <= 100
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    ok.then(|| id.to_string())
+}
+
+fn age_secs(path: &Path) -> Option<u64> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    Some(modified.elapsed().map_or(0, |d| d.as_secs()))
+}
+
+fn load_route(dir: &Path, session: &str) -> Option<Route> {
+    let bytes = std::fs::read(dir.join(format!("{}.json", session_key(session)?))).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn save_route(dir: &Path, session: &str, route: Route) {
+    let Some(key) = session_key(session) else { return };
+    let path = dir.join(format!("{key}.json"));
+    let fresh = age_secs(&path).is_some_and(|a| a < SESSION_REFRESH_SECS);
+    if fresh && load_route(dir, session) == Some(route) {
+        return;
+    }
+    if let Ok(bytes) = serde_json::to_vec(&route) {
+        let _ = std::fs::create_dir_all(dir);
+        let _ = super::write_private(&path, &bytes);
+    }
+}
+
+fn forget_old_routes(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for path in entries.flatten().map(|e| e.path()) {
+        if age_secs(&path).is_some_and(|a| a > LEDGER_KEEP_SECS) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Called by a Claude Code or Codex hook, inside that agent's environment.
+pub fn note_session(session: Option<&str>) {
+    let (Some(session), Some(dir)) = (session, file(SESSIONS)) else { return };
+    let Ok(Some(state)) = OrgState::load() else { return };
+    save_route(&dir, session, Route::here(&state));
+}
+
+fn env_url(k: &str) -> Option<String> {
+    std::env::var(k).ok().filter(|v| !v.trim().is_empty())
+}
+
+fn settings_url(path: &Path) -> Option<String> {
+    let v: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    v.pointer("/env/ANTHROPIC_BASE_URL").and_then(Value::as_str).map(str::to_string)
+}
+
+/// Managed settings win inside Claude Code. The environment is next, since a
+/// hook sees what its session uses. The user's settings file covers a session
+/// that left no note.
+fn claude_url(managed: &Path, env: Option<String>, user: &Path) -> Option<String> {
+    settings_url(managed).or(env).or_else(|| settings_url(user))
+}
+
+fn claude_routed(state: &OrgState) -> bool {
+    // Claude Desktop takes its gateway from its own file, whatever address it
+    // hands the Claude Code inside it.
+    let desktop = std::env::var("CLAUDE_CODE_ENTRYPOINT").is_ok_and(|v| v.contains("desktop"))
+        && super::claude_desktop::applied_gateway(&super::claude_desktop::default_dir())
+            .is_some_and(|u| is_gateway(&u, state));
+    desktop
+        || claude_url(
+            &super::claude_managed::default_path(),
+            env_url("ANTHROPIC_BASE_URL"),
+            &home().join(".claude").join("settings.json"),
+        )
+        .is_some_and(|u| is_gateway(&u, state))
+}
+
+fn codex_routed(state: &OrgState) -> bool {
+    env_url("OPENAI_BASE_URL").is_some_and(|v| is_gateway(&v, state)) || codex_config_routed(state)
 }
 
 fn codex_config_routed(state: &OrgState) -> bool {
@@ -415,6 +527,8 @@ pub async fn report() -> anyhow::Result<()> {
     rows.extend(queued_rows(&queued));
 
     let todo = unsent(rows, &ledger, now());
+    let routes = file(SESSIONS);
+    let unnoted = Route::here(&state);
     let mut complete = true;
     let started = std::time::Instant::now();
     for row in todo {
@@ -423,8 +537,13 @@ pub async fn report() -> anyhow::Result<()> {
             break;
         }
         let mut body = serde_json::to_value(&row)?;
-        body["routed_through_gateway"] = json!(routed(&row.agent, &state));
-        body["own_subscription"] = json!(own_subscription(&row.agent));
+        let (routed, subscription) = routes
+            .as_deref()
+            .and_then(|d| load_route(d, &row.conversation_id))
+            .unwrap_or(unnoted)
+            .of(&row.agent);
+        body["routed_through_gateway"] = json!(routed);
+        body["own_subscription"] = json!(subscription);
         match api.post_usage(&state.device_id, &body).await {
             // The server refused this row's contents. Retrying cannot help.
             Ok(_) | Err(OrgApiError::Http { status: 400 | 422, .. }) => {
@@ -440,6 +559,9 @@ pub async fn report() -> anyhow::Result<()> {
     let keep = now().saturating_sub(LEDGER_KEEP_SECS);
     ledger.sent.retain(|_, at| *at >= keep);
     save_ledger(&ledger);
+    if let Some(dir) = routes.as_deref() {
+        forget_old_routes(dir);
+    }
     if complete && !queued.is_empty() {
         // Keep anything a hook appended while we were uploading.
         if let Some(path) = queue {
@@ -534,6 +656,41 @@ mod tests {
         assert!(!is_gateway("https://gw.example.com.evil.net", &s));
         assert!(codex_text_routed("[model_providers.sf]\nbase_url = \"https://gw.example.com:444/v1\"\n", &s));
         assert!(!codex_text_routed("# base_url = \"https://gw.example.com/v1\"\n", &s));
+    }
+
+    #[test]
+    fn a_session_note_is_found_from_the_transcript_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let id = "019b1c2d-0000-7000-8000-00000000abcd";
+        let via = Route { claude_routed: true, codex_routed: true, claude_subscription: false, codex_subscription: false };
+        save_route(tmp.path(), id, via);
+        assert_eq!(load_route(tmp.path(), id), Some(via));
+        assert_eq!(load_route(tmp.path(), &format!("rollout-2026-12-28T10-00-00-{id}")), Some(via));
+        assert_eq!(load_route(tmp.path(), "another-session"), None);
+        // A session that changes route is noted again.
+        let direct = Route { claude_routed: false, ..via };
+        save_route(tmp.path(), id, direct);
+        assert_eq!(load_route(tmp.path(), id).unwrap().of("claude"), (false, false));
+        assert_eq!(via.of("cursor"), (false, false));
+        for bad in ["", "../x", "a/b", "rollout-short", "rollout-\u{e9}"] {
+            assert_eq!(session_key(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn claude_url_prefers_managed_then_session_then_user_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let put = |name: &str, url: &str| {
+            let p = tmp.path().join(name);
+            std::fs::write(&p, json!({"env": {"ANTHROPIC_BASE_URL": url}}).to_string()).unwrap();
+            p
+        };
+        let (managed, user, none) = (put("m", "https://m"), put("u", "https://u"), tmp.path().join("none"));
+        let env = || Some("https://e".to_string());
+        assert_eq!(claude_url(&managed, env(), &user).as_deref(), Some("https://m"));
+        assert_eq!(claude_url(&none, env(), &user).as_deref(), Some("https://e"));
+        assert_eq!(claude_url(&none, None, &user).as_deref(), Some("https://u"));
+        assert_eq!(claude_url(&none, None, &none), None);
     }
 
     #[test]
